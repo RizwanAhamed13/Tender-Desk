@@ -12,6 +12,7 @@ from reportlab.pdfgen import canvas
 from routes.tenders import extract_pdf_text
 from services.tender_generator import (
     _guard_unconfirmed_process_clauses,
+    _schema_for_intake,
     clean_details,
     completion_percent,
     generate_tender,
@@ -137,6 +138,14 @@ class TenderWorkflowTests(unittest.TestCase):
         self.assertEqual(clean_details({"procurement_type": "supply of products"})["procurement_type"], "Goods")
         self.assertEqual(clean_details({"procurement_type": "facility services"})["procurement_type"], "Services")
         self.assertEqual(clean_details({"procurement_type": "civil works"})["procurement_type"], "Works")
+
+    def test_intake_schema_keeps_missing_fields_optional(self) -> None:
+        extracted_schema = _schema_for_intake()["properties"]["extracted_details"]
+        self.assertNotIn("required", extracted_schema)
+        self.assertEqual(
+            extracted_schema["properties"]["procurement_type"]["enum"],
+            ["Goods", "Services", "Works"],
+        )
 
     def test_reference_retrieval_is_category_relevant(self) -> None:
         stats = reference_stats()

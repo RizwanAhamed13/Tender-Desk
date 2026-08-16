@@ -104,14 +104,13 @@ def _schema_for_intake() -> dict[str, Any]:
         key: {"type": "string", "description": definition["label"]}
         for key, definition in FIELD_DEFINITIONS.items()
     }
-    properties["procurement_type"]["enum"] = ["", "Goods", "Services", "Works"]
+    properties["procurement_type"]["enum"] = ["Goods", "Services", "Works"]
     return {
         "type": "object",
         "properties": {
             "extracted_details": {
                 "type": "object",
                 "properties": properties,
-                "required": list(FIELD_DEFINITIONS),
             },
             "acknowledgement": {"type": "string"},
         },
