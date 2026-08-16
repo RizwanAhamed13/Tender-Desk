@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import unittest
+from unittest.mock import AsyncMock, patch
 
+from fastapi.testclient import TestClient
 from pypdf import PdfReader
+from reportlab.pdfgen import canvas
 
+from routes.tenders import extract_pdf_text
 from services.tender_generator import (
     _guard_unconfirmed_process_clauses,
     clean_details,
@@ -14,6 +19,7 @@ from services.tender_generator import (
     render_tender_pdf,
 )
 from services.tender_rag import format_reference_context, reference_stats, retrieve_references
+from tender_app import app
 
 
 COMPLETE_GOODS_BRIEF = {
@@ -35,7 +41,77 @@ COMPLETE_GOODS_BRIEF = {
 }
 
 
+def make_text_pdf(text: str) -> bytes:
+    output = io.BytesIO()
+    document = canvas.Canvas(output)
+    text_object = document.beginText(48, 790)
+    for line in text.splitlines():
+        text_object.textLine(line)
+    document.drawText(text_object)
+    document.save()
+    return output.getvalue()
+
+
 class TenderWorkflowTests(unittest.TestCase):
+    def test_pdf_text_extraction_is_memory_only_and_searchable(self) -> None:
+        pdf = make_text_pdf(
+            "Government Engineering College\n"
+            "Supply and installation of 50 desktop computers\n"
+            "Delivery within 30 days in Bengaluru"
+        )
+        text, pages, truncated, total_characters = extract_pdf_text(pdf)
+        self.assertEqual(pages, 1)
+        self.assertFalse(truncated)
+        self.assertEqual(total_characters, len(text))
+        self.assertIn("50 desktop computers", text)
+
+    def test_pdf_intake_returns_deterministic_missing_questions(self) -> None:
+        pdf = make_text_pdf("Government Engineering College needs 50 desktop computers for its laboratories.")
+        extracted = {
+            "buyer_organisation": "Government Engineering College",
+            "tender_title": "Supply of Desktop Computers",
+            "procurement_type": "Goods",
+            "category": "Electronics and IT",
+            "scope": "Supply 50 desktop computers for college laboratories.",
+            "quantity": "50 desktop computers",
+        }
+        with patch("routes.tenders.analyse_intake", new=AsyncMock(return_value=(extracted, "I read the PDF brief.", None))):
+            response = TestClient(app).post(
+                "/tender/intake/pdf",
+                files={"file": ("college-brief.pdf", pdf, "application/pdf")},
+                data={"details_json": "{}"},
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertFalse(payload["ready"])
+        self.assertIn("delivery_period", payload["missing_fields"])
+        self.assertGreater(len(payload["questions"]), 0)
+        self.assertEqual(payload["source"]["filename"], "college-brief.pdf")
+        self.assertEqual(payload["source"]["pages"], 1)
+
+    def test_pdf_intake_can_unlock_generation_when_complete(self) -> None:
+        pdf = make_text_pdf("Complete procurement brief for desktop computers with all confirmed fields.")
+        with patch("routes.tenders.analyse_intake", new=AsyncMock(return_value=(COMPLETE_GOODS_BRIEF, "I captured the complete brief.", None))):
+            response = TestClient(app).post(
+                "/tender/intake/pdf",
+                files={"file": ("complete-brief.pdf", pdf, "application/pdf")},
+                data={"details_json": "{}"},
+            )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["ready"])
+        self.assertEqual(payload["completion_percent"], 100)
+        self.assertEqual(payload["missing_fields"], [])
+
+    def test_pdf_intake_rejects_disguised_non_pdf(self) -> None:
+        response = TestClient(app).post(
+            "/tender/intake/pdf",
+            files={"file": ("not-really.pdf", b"plain text", "application/pdf")},
+            data={"details_json": "{}"},
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("not a valid PDF", response.json()["detail"])
+
     def test_goods_brief_requires_quantity_and_delivery(self) -> None:
         incomplete = {**COMPLETE_GOODS_BRIEF, "quantity": "", "delivery_period": ""}
         self.assertEqual(missing_fields(incomplete)[-2:], ["quantity", "delivery_period"])

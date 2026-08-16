@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp, BookOpen, Check, ChevronRight, Download, FileText, KeyRound,
-  LoaderCircle, Pencil, Plus, RefreshCcw, Settings2, ShieldCheck, X,
+  FileUp, LoaderCircle, Pencil, Plus, RefreshCcw, Settings2, ShieldCheck, X,
 } from 'lucide-react';
 import {
   analyseTenderIntake,
+  analyseTenderPdf,
   downloadTenderPdf,
   fetchTenderConfig,
   generateTender,
@@ -164,9 +165,9 @@ function BriefPanel({ details, config, missing, completion, onReview, onReset })
   );
 }
 
-function Conversation({ messages, input, setInput, sending, keyConnected, onSend, onExample, inputRef, onConnect, onReview, ready, generating, onGenerate }) {
+function Conversation({ messages, input, setInput, sending, uploading, source, keyConnected, onSend, onPdf, onExample, inputRef, fileRef, onConnect, onReview, ready, generating, onGenerate }) {
   const bottomRef = useRef(null);
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, sending]);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, sending, uploading]);
   return (
     <section className="conversation-panel">
       <header className="conversation-header">
@@ -174,7 +175,15 @@ function Conversation({ messages, input, setInput, sending, keyConnected, onSend
           <span className="eyebrow">Guided intake</span>
           <h1>Describe the requirement</h1>
         </div>
-        <span className="saved-state"><Check size={13} /> Saved locally</span>
+        <div className="intake-actions">
+          {source && <span className="source-state" title={source.filename}><FileText size={13} /> {source.filename}</span>}
+          <input ref={fileRef} className="visually-hidden" type="file" accept=".pdf,application/pdf" onChange={onPdf} />
+          <button className="button secondary pdf-button" type="button" onClick={() => fileRef.current?.click()} disabled={sending || uploading}>
+            {uploading ? <LoaderCircle size={14} className="spin" /> : <FileUp size={14} />}
+            {uploading ? 'Reading PDF…' : 'Start from PDF'}
+          </button>
+          <span className="saved-state"><Check size={13} /> Saved locally</span>
+        </div>
         <button className="button secondary mobile-review" onClick={onReview}><Pencil size={14} /> Brief</button>
         {ready && <button className="button primary mobile-generate" onClick={onGenerate} disabled={generating}>{generating ? <LoaderCircle size={14} className="spin" /> : <FileText size={14} />} Draft</button>}
       </header>
@@ -204,13 +213,19 @@ function Conversation({ messages, input, setInput, sending, keyConnected, onSend
         ))}
         {messages.length === 1 && (
           <div className="example-block">
+            <div className="start-options">
+              <span>Start with a short description, or upload a searchable PDF brief</span>
+              <button type="button" className="inline-upload" onClick={() => fileRef.current?.click()} disabled={uploading}>
+                <FileUp size={14} /> Choose PDF
+              </button>
+            </div>
             <span>Try an example</span>
             {EXAMPLES.map(example => (
               <button key={example} onClick={() => onExample(example)}>{example}<ChevronRight size={14} /></button>
             ))}
           </div>
         )}
-        {sending && <div className="thinking-line"><LoaderCircle size={15} className="spin" /> Reading your requirement…</div>}
+        {(sending || uploading) && <div className="thinking-line"><LoaderCircle size={15} className="spin" /> {uploading ? 'Reading the PDF and checking what is missing…' : 'Reading your requirement…'}</div>}
         <div ref={bottomRef} />
       </div>
       <form className="composer" onSubmit={onSend}>
@@ -226,11 +241,11 @@ function Conversation({ messages, input, setInput, sending, keyConnected, onSend
           }}
           placeholder="Describe what you need, quantities, dates, specifications…"
           rows={3}
-          disabled={sending}
+          disabled={sending || uploading}
         />
         <div className="composer-footer">
           <span>Enter to send · Shift + Enter for a new line</span>
-          <button type="submit" className="send-button" disabled={!input.trim() || sending || !keyConnected} aria-label="Send">
+          <button type="submit" className="send-button" disabled={!input.trim() || sending || uploading || !keyConnected} aria-label="Send">
             {sending ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}
           </button>
         </div>
@@ -318,12 +333,15 @@ export default function App() {
   const [completion, setCompletion] = useState(0);
   const [ready, setReady] = useState(false);
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [pdfSource, setPdfSource] = useState(null);
   const [generating, setGenerating] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [tender, setTender] = useState(null);
   const [retrieval, setRetrieval] = useState(null);
   const [notice, setNotice] = useState('');
   const inputRef = useRef(null);
+  const fileRef = useRef(null);
 
   useEffect(() => {
     fetchTenderConfig()
@@ -333,6 +351,7 @@ export default function App() {
         setDetails(initialValidation.details);
         setMissing(initialValidation.missing_fields);
         setCompletion(initialValidation.completion_percent);
+        setReady(initialValidation.ready);
       })
       .catch(error => setNotice(error.message));
   }, []);
@@ -384,6 +403,49 @@ export default function App() {
       setMessages(current => [...current, { role: 'assistant', text: `I could not process that answer: ${error.message}`, questions: [] }]);
     } finally {
       setSending(false);
+    }
+  };
+
+  const uploadPdf = async event => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || uploading) return;
+    if (!keyConnected) { setKeyOpen(true); return; }
+    const maxMb = config?.pdf_intake?.max_size_mb || 10;
+    if (file.size > maxMb * 1024 * 1024) {
+      setNotice(`Choose a PDF smaller than ${maxMb} MB.`);
+      return;
+    }
+    setMessages(current => [...current, {
+      role: 'user',
+      text: `Use “${file.name}” as the starting brief.`,
+      questions: [],
+    }]);
+    setUploading(true);
+    setNotice('');
+    try {
+      const result = await analyseTenderPdf(file, details, apiKey);
+      setDetails(result.details);
+      setMissing(result.missing_fields);
+      setCompletion(result.completion_percent);
+      setReady(result.ready);
+      setTender(null);
+      setRetrieval(null);
+      setPdfSource(result.source);
+      setMessages(current => [...current, {
+        role: 'assistant',
+        text: result.assistant_message,
+        questions: result.questions,
+      }]);
+      if (result.warning) setNotice(result.warning);
+    } catch (error) {
+      setMessages(current => [...current, {
+        role: 'assistant',
+        text: `I could not use that PDF: ${error.message}`,
+        questions: [],
+      }]);
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -439,6 +501,7 @@ export default function App() {
     if (!window.confirm('Start a new tender? The current brief and draft will be cleared.')) return;
     setDetails({}); setMessages([WELCOME_MESSAGE]); setMissing([]); setCompletion(0); setReady(false);
     setTender(null); setRetrieval(null); setNotice(''); setInput('');
+    setPdfSource(null);
     localStorage.removeItem('tenderdesk_brief');
   };
 
@@ -470,9 +533,9 @@ export default function App() {
       <main className="workspace-grid">
         <BriefPanel details={details} config={config} missing={missing} completion={completion} onReview={() => setReviewOpen(true)} onReset={reset} />
         <Conversation
-          messages={messages} input={input} setInput={setInput} sending={sending}
+          messages={messages} input={input} setInput={setInput} sending={sending} uploading={uploading} source={pdfSource}
           keyConnected={keyConnected} onSend={submitMessage} onExample={example => { setInput(example); inputRef.current?.focus(); }}
-          inputRef={inputRef} onConnect={() => setKeyOpen(true)} onReview={() => setReviewOpen(true)}
+          onPdf={uploadPdf} inputRef={inputRef} fileRef={fileRef} onConnect={() => setKeyOpen(true)} onReview={() => setReviewOpen(true)}
           ready={ready} generating={generating} onGenerate={prepareDraft}
         />
         <DocumentPreview tender={tender} generating={generating} ready={ready} retrieval={retrieval} onGenerate={prepareDraft} onDownload={downloadPdf} downloading={downloading} />

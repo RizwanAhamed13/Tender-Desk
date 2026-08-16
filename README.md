@@ -4,7 +4,7 @@ A guided tender-drafting workspace backed by a local reference library and Gemin
 
 ## Tender workflow
 
-1. A buyer describes a procurement requirement in ordinary language or edits the working brief directly.
+1. A buyer describes a procurement requirement in ordinary language, starts from a searchable PDF brief, or edits the working brief directly.
 2. The server extracts only explicit facts and checks a deterministic required-field gate. Goods require quantity and delivery period; services and works require a contract period.
 3. A category-aware SQLite FTS5 retrieval layer selects relevant page/section patterns from the classified GeM reference corpus.
 4. Gemini receives the confirmed facts plus structural category/section signals only. Raw reference clauses, identifiers, organisations, contacts, dates, amounts, exemptions, and buyer powers remain outside the generation prompt.
@@ -52,9 +52,14 @@ python3 -m venv .tender-venv
 |---|---|---|
 | `/tender/config` | GET | Model and reference-corpus readiness |
 | `/tender/intake` | POST | Extract explicit facts and return missing questions |
+| `/tender/intake/pdf` | POST | Extract a PDF brief, merge facts, and return missing questions |
 | `/tender/validate` | POST | Deterministic completeness check |
 | `/tender/generate` | POST | Retrieval-grounded draft generation |
 | `/tender/export/pdf` | POST | Paginated PDF export |
+
+PDF intake accepts searchable PDFs up to 10 MB and 80 pages. Uploads are processed in memory
+and are not added to the reference library or stored on disk. Scanned/image-only and
+password-protected PDFs are rejected with a clear prompt to paste the requirement instead.
 
 ---
 

@@ -113,6 +113,25 @@ export function analyseTenderIntake(message, details, apiKey) {
   });
 }
 
+export async function analyseTenderPdf(file, details, apiKey) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('details_json', JSON.stringify(details || {}));
+  const headers = {};
+  if (apiKey) headers['X-Gemini-API-Key'] = apiKey;
+  const response = await fetch(`${BASE}/tender/intake/pdf`, {
+    method: 'POST',
+    headers,
+    body: form,
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: `Request failed (${response.status})` }));
+    const detail = typeof error.detail === 'string' ? error.detail : error.detail?.message;
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
+  return response.json();
+}
+
 export function validateTenderDetails(details) {
   return tenderRequest('/tender/validate', {
     method: 'POST',
