@@ -121,8 +121,22 @@ class TenderWorkflowTests(unittest.TestCase):
         self.assertEqual(completion_percent(COMPLETE_GOODS_BRIEF), 100)
 
     def test_clean_details_drops_unknown_fields(self) -> None:
-        cleaned = clean_details({**COMPLETE_GOODS_BRIEF, "unsafe": "ignore me"})
+        cleaned = clean_details({
+            **COMPLETE_GOODS_BRIEF,
+            "unsafe": "ignore me",
+            "department": "NA",
+            "contract_period": "Not applicable",
+            "procurement_type": "Two Packet Bid",
+        })
         self.assertNotIn("unsafe", cleaned)
+        self.assertNotIn("department", cleaned)
+        self.assertNotIn("contract_period", cleaned)
+        self.assertNotIn("procurement_type", cleaned)
+
+    def test_procurement_type_is_normalised_to_supported_values(self) -> None:
+        self.assertEqual(clean_details({"procurement_type": "supply of products"})["procurement_type"], "Goods")
+        self.assertEqual(clean_details({"procurement_type": "facility services"})["procurement_type"], "Services")
+        self.assertEqual(clean_details({"procurement_type": "civil works"})["procurement_type"], "Works")
 
     def test_reference_retrieval_is_category_relevant(self) -> None:
         stats = reference_stats()

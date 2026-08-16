@@ -49,13 +49,14 @@ COMMON_REQUIRED = [
 
 def clean_details(details: dict[str, Any] | None) -> dict[str, str]:
     cleaned: dict[str, str] = {}
+    empty_markers = {"-", "--", "na", "n/a", "nil", "none", "null", "not available", "not provided", "not applicable"}
     for key, value in (details or {}).items():
         if key not in FIELD_DEFINITIONS or value is None:
             continue
         if isinstance(value, list):
             value = "; ".join(str(item).strip() for item in value if str(item).strip())
         text = re.sub(r"\s+", " ", str(value)).strip()
-        if text:
+        if text and text.lower().rstrip(".") not in empty_markers:
             cleaned[key] = text[:6000]
     if "procurement_type" in cleaned:
         value = cleaned["procurement_type"].lower()
@@ -65,6 +66,8 @@ def clean_details(details: dict[str, Any] | None) -> dict[str, str]:
             cleaned["procurement_type"] = "Works"
         elif "good" in value or "product" in value or "supply" in value:
             cleaned["procurement_type"] = "Goods"
+        else:
+            del cleaned["procurement_type"]
     return cleaned
 
 
@@ -101,6 +104,7 @@ def _schema_for_intake() -> dict[str, Any]:
         key: {"type": "string", "description": definition["label"]}
         for key, definition in FIELD_DEFINITIONS.items()
     }
+    properties["procurement_type"]["enum"] = ["", "Goods", "Services", "Works"]
     return {
         "type": "object",
         "properties": {
@@ -218,6 +222,11 @@ async def analyse_intake(
 You are the intake clerk for an Indian public-procurement tender drafting tool.
 Extract only facts explicitly stated in the latest user message. Never infer missing dates,
 amounts, technical requirements, eligibility thresholds, security amounts, or contact details.
+Use an empty string for every absent or not-applicable field; never write NA, N/A, nil, none,
+not available, or another placeholder. procurement_type must be exactly Goods, Services, or
+Works. A bid method such as one/two packet, single/two cover, or RA is not a procurement type.
+A named product being supplied is Goods, a continuing operational activity is Services, and a
+construction/civil/repair project is Works.
 Preserve quantities together with their stated units, and preserve the complete scope statement;
 do not shorten it to the tender title.
 Current confirmed details (do not repeat these as newly extracted):
