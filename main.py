@@ -26,7 +26,7 @@ from services.indexer import (
 )
 from services.ocr import warm_up_ocr
 
-from routes import documents, tags, search, system
+from routes import documents, tags, search, system, tenders
 
 
 # ── Application lifespan ──────────────────────────────────────────────────────
@@ -86,6 +86,7 @@ app.include_router(system.router)
 app.include_router(documents.router)
 app.include_router(tags.router)
 app.include_router(search.router)
+app.include_router(tenders.router)
 
 # ── SPA static files (served last so API routes take priority) ────────────────
 

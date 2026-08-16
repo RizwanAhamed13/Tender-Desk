@@ -15,6 +15,7 @@ __pycache__/
 *.py[cod]
 *.pyo
 .venv/
+.tender-venv/
 venv/
 env/
 *.egg-info/
@@ -32,3 +33,10 @@ Thumbs.db
 # ── Env vars ──────────────────────────────────────────────────────────────────
 .env
 .env.*
+
+# ── Tender reference retrieval index (rebuildable from source PDFs) ──────────
+data/tender_references.sqlite3*
+
+# ── Generated tender exports and local QA renders ────────────────────────────
+output/
+tmp/

@@ -1,10 +1,64 @@
-# DocuSync
+# TenderDesk on DocuSync
 
-A fully local document intelligence system — upload, parse, embed, tag, and semantically search documents with no cloud APIs. Everything runs on your machine.
+A guided tender-drafting workspace backed by a local reference library and Gemini. The original DocuSync ingestion and search services remain available in the backend.
+
+## Tender workflow
+
+1. A buyer describes a procurement requirement in ordinary language or edits the working brief directly.
+2. The server extracts only explicit facts and checks a deterministic required-field gate. Goods require quantity and delivery period; services and works require a contract period.
+3. A category-aware SQLite FTS5 retrieval layer selects relevant page/section patterns from the classified GeM reference corpus.
+4. Gemini receives the confirmed facts plus structural category/section signals only. Raw reference clauses, identifiers, organisations, contacts, dates, amounts, exemptions, and buyer powers remain outside the generation prompt.
+5. The user reviews the structured draft and downloads a paginated PDF with a human-review checklist and approval block.
+
+Generated documents are always labelled `DRAFT - HUMAN REVIEW REQUIRED` and are not represented as official GeM documents.
+
+### Build the reference index
+
+```bash
+python -m scripts.build_tender_reference_index \
+  /path/to/Tender_samples_classified \
+  --rebuild
+```
+
+The default local source is `/Users/rizwanahamed/Downloads/Tender_samples_classified`. For other environments:
+
+```bash
+export TENDER_REFERENCE_DIR=/path/to/Tender_samples_classified
+export TENDER_REFERENCE_DB=/path/to/tender_references.sqlite3
+```
+
+### Connect Gemini
+
+Paste a Gemini key in the workspace connection dialog (stored only in that browser), or configure it on the server:
+
+```bash
+export GEMINI_API_KEY=your_key
+export GEMINI_MODEL=gemini-3.5-flash-lite
+```
+
+Without a key, users can still complete the brief manually and generate the safe template draft. Conversational extraction and expanded drafting require Gemini.
+
+### Run only the lightweight TenderDesk MVP
+
+```bash
+python3 -m venv .tender-venv
+.tender-venv/bin/pip install -r requirements-tender.txt
+.tender-venv/bin/uvicorn tender_app:app --host 127.0.0.1 --port 8000
+```
+
+### Tender API
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/tender/config` | GET | Model and reference-corpus readiness |
+| `/tender/intake` | POST | Extract explicit facts and return missing questions |
+| `/tender/validate` | POST | Deterministic completeness check |
+| `/tender/generate` | POST | Retrieval-grounded draft generation |
+| `/tender/export/pdf` | POST | Paginated PDF export |
 
 ---
 
-## What it does
+## Existing DocuSync services
 
 - **Upload** PDF, DOCX, TXT, MD, JSON (up to 120 MB)
 - **Parse** text-native PDFs (multi-column, tables), scanned PDFs (OCR), DOCX with embedded tables

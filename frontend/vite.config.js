@@ -12,6 +12,7 @@ const proxyRoutes = [
   '/retag',
   '/classifier-status',
   '/migrate-to-cosine',
+  '/tender',
 ];
 
 export default defineConfig({

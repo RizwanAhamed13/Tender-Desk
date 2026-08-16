@@ -1,556 +1,490 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  fetchDocuments, fetchTags, fetchCounts, fetchPerspectives,
-  uploadFile, searchDocuments, deleteDocument, fetchDocumentStatus,
-  downloadUrl, fetchTagsConfig
-} from './lib/api.js';
-import { escapeHtml, highlightText, fileIcon } from './lib/utils.js';
+  ArrowUp, BookOpen, Check, ChevronRight, Download, FileText, KeyRound,
+  LoaderCircle, Pencil, Plus, RefreshCcw, Settings2, ShieldCheck, X,
+} from 'lucide-react';
+import {
+  analyseTenderIntake,
+  downloadTenderPdf,
+  fetchTenderConfig,
+  generateTender,
+  validateTenderDetails,
+} from './lib/api';
 
-import Toast             from './components/Toast.jsx';
-import DocModal          from './components/DocModal.jsx';
-import UploadSheet       from './components/UploadSheet.jsx';
-import FileItem          from './components/FileItem.jsx';
-import Inspector         from './components/Inspector.jsx';
-import PerspectiveColumn from './components/PerspectiveColumn.jsx';
+const WELCOME_MESSAGE = {
+  role: 'assistant',
+  text: 'Tell me what your organisation needs to procure. Include whatever you already know — you do not need to format it.',
+  questions: [],
+};
 
-// ── Main App ─────────────────────────────────────────────────────────────────
-// Dynamic config is now loaded from the backend via fetchTagsConfig()
+const EXAMPLES = [
+  '50 desktop computers for a government college',
+  'Two-year housekeeping contract for a hospital',
+  'Supply and installation of laboratory equipment',
+];
 
-function TagClsSection({ cls, pm, activeTag, selectTag }) {
-  const [open, setOpen] = React.useState(false);
-  const chipBg = pm.dimColor;
-  const chipColor = pm.color;
+const GROUPS = [
+  { title: 'Buyer', keys: ['buyer_organisation', 'department', 'office', 'contact_email'] },
+  { title: 'Requirement', keys: ['tender_title', 'procurement_type', 'category', 'scope', 'quantity', 'contract_period', 'delivery_period'] },
+  { title: 'Schedule & value', keys: ['delivery_location', 'estimated_value', 'bid_end_datetime'] },
+  { title: 'Controls', keys: ['technical_requirements', 'eligibility_criteria', 'required_documents', 'payment_terms', 'emd', 'performance_security', 'evaluation_method', 'special_terms'] },
+];
+
+function FieldEditor({ fieldKey, definition, value, onChange }) {
+  const longField = ['scope', 'technical_requirements', 'eligibility_criteria', 'required_documents', 'special_terms'].includes(fieldKey);
+  const common = {
+    value: value || '',
+    placeholder: definition?.question || '',
+    onChange: event => onChange(fieldKey, event.target.value),
+  };
   return (
-    <div className="tag-hier-cls">
-      <button className="tag-hier-cls-head" onClick={() => setOpen(o => !o)}>
-        <i className={`ti ti-chevron-right tag-cls-chevron${open ? ' open' : ''}`} />
-        <span>{cls.name}</span>
-        <span className="tag-hier-cls-count" style={{ background: chipBg, color: chipColor }}>
-          {cls.tags.length} tags
-        </span>
-      </button>
-      {open && (
-        <div className="tag-hier-chips tag-chips-animate">
-          {cls.tags.map((tag, i) => (
-            <div
-              key={tag.name}
-              className={`tag-chip${activeTag === tag.name ? ' active' : ''}`}
-              style={{
-                '--chip-bg': chipBg,
-                '--chip-color': chipColor,
-                '--chip-delay': `${i * 18}ms`,
-              }}
-              onClick={() => selectTag(tag.name)}
-              title={`${tag.count} doc${tag.count !== 1 ? 's' : ''}`}
-            >
-              <span className="tag-chip-hash">#</span>{tag.name}
-              <span className="tag-chip-count">{tag.count}</span>
-            </div>
+    <label className="review-field">
+      <span>{definition?.label || fieldKey}</span>
+      {fieldKey === 'procurement_type' ? (
+        <select {...common}>
+          <option value="">Select type</option>
+          <option value="Goods">Goods</option>
+          <option value="Services">Services</option>
+          <option value="Works">Works</option>
+        </select>
+      ) : longField ? <textarea {...common} rows={3} /> : <input {...common} />}
+    </label>
+  );
+}
+
+function ReviewSheet({ open, config, details, onClose, onSave }) {
+  const [draft, setDraft] = useState(details);
+  useEffect(() => { if (open) setDraft(details); }, [open, details]);
+  if (!open) return null;
+  const update = (key, value) => setDraft(current => ({ ...current, [key]: value }));
+  return (
+    <div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
+      <section className="review-sheet" role="dialog" aria-modal="true" aria-label="Review tender details" onMouseDown={event => event.stopPropagation()}>
+        <header className="sheet-header">
+          <div>
+            <span className="eyebrow">Working brief</span>
+            <h2>Review the captured details</h2>
+            <p>Correct anything that was misunderstood. Empty optional fields can be completed later.</p>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={19} /></button>
+        </header>
+        <div className="sheet-body">
+          {GROUPS.map(group => (
+            <fieldset key={group.title}>
+              <legend>{group.title}</legend>
+              <div className="field-grid">
+                {group.keys.map(key => (
+                  <FieldEditor key={key} fieldKey={key} definition={config?.fields?.[key]} value={draft[key]} onChange={update} />
+                ))}
+              </div>
+            </fieldset>
           ))}
         </div>
-      )}
+        <footer className="sheet-footer">
+          <button className="button secondary" onClick={onClose}>Cancel</button>
+          <button className="button primary" onClick={() => onSave(draft)}>Save brief</button>
+        </footer>
+      </section>
     </div>
   );
 }
 
-function TagHierarchyView({ tagsHierarchy, tagsConfig, activeTag, selectTag }) {
-  const initCollapsed = tagsHierarchy.reduce((a, p) => ({ ...a, [p.key]: true }), {});
-  const [collapsedPersp, setCollapsedPersp] = React.useState(initCollapsed);
-  const togglePersp = key => setCollapsedPersp(s => ({ ...s, [key]: !s[key] }));
+function KeyDialog({ open, currentKey, serverConfigured, onClose, onSave }) {
+  const [value, setValue] = useState(currentKey);
+  useEffect(() => { if (open) setValue(currentKey); }, [open, currentKey]);
+  if (!open) return null;
   return (
-    <div className="tag-hierarchy">
-      {tagsHierarchy.map(perspective => {
-        const pm = tagsConfig[perspective.key] || { icon: 'ti-layers', color: '#b09060', dimColor: '#f5f0e6', chipColors: [] };
-        const collapsed = collapsedPersp[perspective.key];
-        const totalTags = perspective.classifications.reduce((a, c) => a + c.tags.length, 0);
-        return (
-          <div key={perspective.key} className={`tag-hier-perspective${collapsed ? ' collapsed' : ''}`}
-            style={{ '--persp-color': pm.color, '--persp-dim': pm.dimColor }}>
-            <button className="tag-hier-persp-head" onClick={() => togglePersp(perspective.key)}>
-              <span className="persp-icon-wrap" style={{ background: pm.dimColor }}>
-                <i className={`ti ${pm.icon}`} style={{ color: pm.color }} />
-              </span>
-              <span className="persp-label">{perspective.label}</span>
-              <span className="persp-stats">
-                <span className="persp-stat-pill" style={{ background: pm.dimColor, color: pm.color }}>
-                  {perspective.classifications.length} categories
-                </span>
-                <span className="persp-stat-pill" style={{ background: pm.dimColor, color: pm.color }}>
-                  {totalTags} tags
-                </span>
-              </span>
-              <i className={`ti ti-chevron-down persp-chevron${collapsed ? '' : ' open'}`} />
-            </button>
-            {!collapsed && (
-              <div className="tag-hier-body">
-                {perspective.classifications.map(cls => (
-                  <TagClsSection key={cls.name} cls={cls} pm={pm} activeTag={activeTag} selectTag={selectTag} />
+    <div className="sheet-backdrop" role="presentation" onMouseDown={onClose}>
+      <section className="key-dialog" role="dialog" aria-modal="true" aria-label="Gemini connection" onMouseDown={event => event.stopPropagation()}>
+        <header>
+          <div className="key-mark"><KeyRound size={20} /></div>
+          <div>
+            <span className="eyebrow">Model connection</span>
+            <h2>Connect Gemini</h2>
+          </div>
+          <button className="icon-button" onClick={onClose} aria-label="Close"><X size={18} /></button>
+        </header>
+        {serverConfigured ? (
+          <div className="connection-confirmed"><Check size={17} /> A Gemini key is already configured on the server.</div>
+        ) : (
+          <>
+            <label className="key-input-label">
+              Gemini API key
+              <input type="password" value={value} onChange={event => setValue(event.target.value)} placeholder="AIza…" autoComplete="off" />
+            </label>
+            <p className="privacy-note">The key is kept in this browser and sent only to your own DocuSync backend. It is never written to the tender or reference index.</p>
+          </>
+        )}
+        <footer>
+          {!serverConfigured && currentKey && <button className="text-button danger" onClick={() => { setValue(''); onSave(''); }}>Remove key</button>}
+          <span />
+          <button className="button secondary" onClick={onClose}>Cancel</button>
+          {!serverConfigured && <button className="button primary" onClick={() => onSave(value.trim())} disabled={!value.trim()}>Save connection</button>}
+        </footer>
+      </section>
+    </div>
+  );
+}
+
+function BriefPanel({ details, config, missing, completion, onReview, onReset }) {
+  const captured = Object.entries(details).filter(([, value]) => value);
+  return (
+    <aside className="brief-panel">
+      <div className="panel-heading">
+        <div>
+          <span className="eyebrow">Working brief</span>
+          <h2>Requirement details</h2>
+        </div>
+        <button className="icon-button small" onClick={onReview} title="Edit details"><Pencil size={15} /></button>
+      </div>
+      <div className="completion-block">
+        <div className="completion-row"><span>Readiness</span><strong>{completion}%</strong></div>
+        <div className="progress-track"><span style={{ width: `${completion}%` }} /></div>
+        <p>{missing.length ? `${missing.length} required detail${missing.length === 1 ? '' : 's'} remaining` : 'Ready to prepare a draft'}</p>
+      </div>
+      <div className="brief-list">
+        {captured.length ? captured.slice(0, 10).map(([key, value]) => (
+          <div className="brief-item" key={key}>
+            <span>{config?.fields?.[key]?.label || key}</span>
+            <p>{value}</p>
+          </div>
+        )) : (
+          <div className="brief-empty">
+            <Plus size={18} />
+            <p>Your confirmed details will appear here as you describe the requirement.</p>
+          </div>
+        )}
+      </div>
+      {captured.length > 10 && <button className="text-button" onClick={onReview}>View all {captured.length} details</button>}
+      <div className="panel-actions">
+        <button className="button secondary full" onClick={onReview}><Pencil size={15} /> Review brief</button>
+        {captured.length > 0 && <button className="text-button muted" onClick={onReset}><RefreshCcw size={13} /> Start over</button>}
+      </div>
+    </aside>
+  );
+}
+
+function Conversation({ messages, input, setInput, sending, keyConnected, onSend, onExample, inputRef, onConnect, onReview, ready, generating, onGenerate }) {
+  const bottomRef = useRef(null);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, sending]);
+  return (
+    <section className="conversation-panel">
+      <header className="conversation-header">
+        <div>
+          <span className="eyebrow">Guided intake</span>
+          <h1>Describe the requirement</h1>
+        </div>
+        <span className="saved-state"><Check size={13} /> Saved locally</span>
+        <button className="button secondary mobile-review" onClick={onReview}><Pencil size={14} /> Brief</button>
+        {ready && <button className="button primary mobile-generate" onClick={onGenerate} disabled={generating}>{generating ? <LoaderCircle size={14} className="spin" /> : <FileText size={14} />} Draft</button>}
+      </header>
+      <div className="conversation-scroll">
+        {!keyConnected && (
+          <div className="connection-notice">
+            <KeyRound size={19} />
+            <div><strong>Connect Gemini for conversational intake</strong><p>You can also complete the working brief manually. The reference library always stays local.</p></div>
+            <button className="button secondary" onClick={onConnect}>Connect</button>
+          </div>
+        )}
+        {messages.map((message, index) => (
+          <article className={`message ${message.role}`} key={`${message.role}-${index}`}>
+            <div className="message-speaker">{message.role === 'assistant' ? 'Tender desk' : 'You'}</div>
+            <div className="message-copy">{message.text}</div>
+            {message.questions?.length > 0 && (
+              <div className="question-list">
+                {message.questions.map((question, qIndex) => (
+                  <div className="question-row" key={question.field}>
+                    <span>{String(qIndex + 1).padStart(2, '0')}</span>
+                    <p>{question.question}</p>
+                  </div>
                 ))}
               </div>
             )}
+          </article>
+        ))}
+        {messages.length === 1 && (
+          <div className="example-block">
+            <span>Try an example</span>
+            {EXAMPLES.map(example => (
+              <button key={example} onClick={() => onExample(example)}>{example}<ChevronRight size={14} /></button>
+            ))}
           </div>
-        );
-      })}
-    </div>
+        )}
+        {sending && <div className="thinking-line"><LoaderCircle size={15} className="spin" /> Reading your requirement…</div>}
+        <div ref={bottomRef} />
+      </div>
+      <form className="composer" onSubmit={onSend}>
+        <textarea
+          ref={inputRef}
+          value={input}
+          onChange={event => setInput(event.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault();
+              onSend(event);
+            }
+          }}
+          placeholder="Describe what you need, quantities, dates, specifications…"
+          rows={3}
+          disabled={sending}
+        />
+        <div className="composer-footer">
+          <span>Enter to send · Shift + Enter for a new line</span>
+          <button type="submit" className="send-button" disabled={!input.trim() || sending || !keyConnected} aria-label="Send">
+            {sending ? <LoaderCircle size={17} className="spin" /> : <ArrowUp size={18} />}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+
+function DocumentPreview({ tender, generating, ready, retrieval, onGenerate, onDownload, downloading }) {
+  return (
+    <aside className="preview-panel">
+      <div className="panel-heading preview-heading">
+        <div>
+          <span className="eyebrow">Document preview</span>
+          <h2>{tender ? 'Tender draft' : 'Not generated'}</h2>
+        </div>
+        {tender && <button className="icon-button small" onClick={onDownload} title="Download PDF" disabled={downloading}><Download size={16} /></button>}
+      </div>
+      {!tender ? (
+        <div className="preview-empty">
+          <div className="paper-stack"><FileText size={25} /></div>
+          <h3>Your draft will appear here</h3>
+          <p>Complete the required details first. The system will retrieve relevant patterns from the reference library before drafting.</p>
+          <button className="button primary full" onClick={onGenerate} disabled={!ready || generating}>
+            {generating ? <LoaderCircle size={16} className="spin" /> : <FileText size={16} />}
+            {generating ? 'Preparing draft…' : 'Prepare tender draft'}
+          </button>
+          {!ready && <span className="button-hint">Complete the brief to enable drafting</span>}
+        </div>
+      ) : (
+        <div className="document-wrap">
+          <div className="document-sheet">
+            <div className="document-meta">
+              <span>{tender.reference_number}</span>
+              <strong>{tender.status_label}</strong>
+            </div>
+            <div className="document-kicker">BID DOCUMENT</div>
+            <h3>{tender.document_title}</h3>
+            <p className="document-summary">{tender.executive_summary}</p>
+            {(tender.sections || []).map(section => (
+              <section className="document-section" key={section.heading}>
+                <h4>{section.heading}</h4>
+                {section.introduction && <p>{section.introduction}</p>}
+                {section.rows?.length > 0 && (
+                  <div className="document-table">
+                    {section.rows.map((row, index) => (
+                      <div className="document-row" key={`${row.label}-${index}`}>
+                        <span>{row.label}</span><p>{row.value}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {section.clauses?.length > 0 && (
+                  <ol>{section.clauses.map((clause, index) => <li key={index}>{clause}</li>)}</ol>
+                )}
+              </section>
+            ))}
+          </div>
+          <div className="retrieval-note">
+            <BookOpen size={15} />
+            <span>Grounded with {retrieval?.matches || 0} excerpts across {retrieval?.categories?.length || 0} reference categor{retrieval?.categories?.length === 1 ? 'y' : 'ies'}</span>
+          </div>
+          <button className="button primary full" onClick={onDownload} disabled={downloading}>
+            {downloading ? <LoaderCircle size={16} className="spin" /> : <Download size={16} />}
+            {downloading ? 'Creating PDF…' : 'Download review PDF'}
+          </button>
+        </div>
+      )}
+    </aside>
   );
 }
 
 export default function App() {
-  // ── State ──────────────────────────────────────────────────────────────────
-  const [view,   setView]   = useState('lib');   // lib | search | tags
-  const [docs,   setDocs]   = useState([]);
-  const [counts, setCounts] = useState({ all: 0, processing: 0, failed: 0 });
-
-  const [tagsFlat,      setTagsFlat]      = useState([]);
-  const [tagsHierarchy, setTagsHierarchy] = useState([]);   // [{key,label,classifications:[{name,tags}]}]
-  const [perspectives,  setPerspectives]  = useState([]);   // [{key,label,items}]
-  const [tagsConfig,    setTagsConfig]    = useState({});   // dynamic taxonomy dimensions
-
-  const [activeClassification, setActiveClassification] = useState(null); // {dimension, value}
-  const [activeTag,            setActiveTag]            = useState(null); // keyword tag filter
-
-  const [selected,     setSelected]     = useState(null);   // {doc} | {hit}
-  const [searchQuery,  setSearchQuery]  = useState('');
-  const [searchHits,   setSearchHits]   = useState([]);
-  const [searching,    setSearching]    = useState(false);
-
-  const [uploadOpen,    setUploadOpen]    = useState(false);
-  const [toast,         setToast]         = useState({ msg: '', spinner: false });
-  const [modalDoc,      setModalDoc]      = useState(null);
-  const [progress,      setProgress]      = useState({});
-  const [progressPollers, setProgressPollers] = useState({});
-  const [sidebarOpen,   setSidebarOpen]   = useState(true);
-  const [filesOpen,     setFilesOpen]     = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
-
-  const pollingRef     = useRef(null);
-  const searchInputRef = useRef();
-
-  // ── Toast helpers ───────────────────────────────────────────────────────────
-  const showToast = useCallback((msg, spinner = false) => {
-    setToast({ msg, spinner });
-    if (!spinner) setTimeout(() => setToast({ msg: '', spinner: false }), 3000);
-  }, []);
-  const hideToast = useCallback(() => setToast({ msg: '', spinner: false }), []);
-
-  // ── Data loaders ────────────────────────────────────────────────────────────
-  const loadDocs = useCallback(async () => {
-    try {
-      const dim  = activeClassification?.dimension || null;
-      const val  = activeClassification?.value     || null;
-      const data = await fetchDocuments(null, activeTag, dim, val);
-      setDocs(data);
-      if (!data.some(d => d.status === 'processing') && pollingRef.current) {
-        clearInterval(pollingRef.current);
-        pollingRef.current = null;
-        hideToast();
-      }
-    } catch (e) { console.error(e); }
-  }, [activeClassification, activeTag, hideToast]);
-
-  const loadMeta = useCallback(async () => {
-    try {
-      const [tagData, perspData, configData] = await Promise.all([fetchTags(), fetchPerspectives(), fetchTagsConfig()]);
-      // tagData shape: {hierarchy: [...], flat: [...]}
-      setTagsFlat(tagData.flat      || []);
-      setTagsHierarchy(tagData.hierarchy || []);
-      setPerspectives(Array.isArray(perspData) ? perspData : []);
-      setTagsConfig(configData || {});
-    } catch (e) { console.error(e); }
-  }, []);
-
-  const loadCounts = useCallback(async () => {
-    try { setCounts(await fetchCounts()); } catch {}
-  }, []);
-
-  const startPolling = useCallback(() => {
-    if (pollingRef.current) return;
-    pollingRef.current = setInterval(() => { loadDocs(); loadMeta(); loadCounts(); }, 5000);
-  }, [loadDocs, loadMeta, loadCounts]);
+  const [config, setConfig] = useState(null);
+  const [apiKey, setApiKey] = useState(() => localStorage.getItem('tenderdesk_gemini_key') || '');
+  const [keyOpen, setKeyOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [details, setDetails] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('tenderdesk_brief') || '{}'); }
+    catch { return {}; }
+  });
+  const [messages, setMessages] = useState([WELCOME_MESSAGE]);
+  const [input, setInput] = useState('');
+  const [missing, setMissing] = useState([]);
+  const [completion, setCompletion] = useState(0);
+  const [ready, setReady] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [tender, setTender] = useState(null);
+  const [retrieval, setRetrieval] = useState(null);
+  const [notice, setNotice] = useState('');
+  const inputRef = useRef(null);
 
   useEffect(() => {
-    loadDocs(); loadMeta(); loadCounts(); startPolling();
-    return () => { if (pollingRef.current) clearInterval(pollingRef.current); };
+    fetchTenderConfig()
+      .then(async loadedConfig => {
+        setConfig(loadedConfig);
+        const initialValidation = await validateTenderDetails(details);
+        setDetails(initialValidation.details);
+        setMissing(initialValidation.missing_fields);
+        setCompletion(initialValidation.completion_percent);
+      })
+      .catch(error => setNotice(error.message));
   }, []);
 
-  useEffect(() => { loadDocs(); }, [activeClassification, activeTag]);
+  useEffect(() => {
+    localStorage.setItem('tenderdesk_brief', JSON.stringify(details));
+  }, [details]);
 
-  // ── Per-doc progress polling ────────────────────────────────────────────────
-  const startProgressPolling = useCallback((docId) => {
-    setProgressPollers(prev => {
-      if (prev[docId]) return prev;
-      const id = setInterval(async () => {
-        try {
-          const data = await fetchDocumentStatus(docId);
-          setProgress(p => ({ ...p, [docId]: data }));
-          if (data.status !== 'processing') {
-            clearInterval(id);
-            setProgressPollers(pp => { const n = { ...pp }; delete n[docId]; return n; });
-            setProgress(p => { const n = { ...p }; delete n[docId]; return n; });
-            await loadDocs(); await loadMeta(); await loadCounts();
-          }
-        } catch {}
-      }, 2500);
-      return { ...prev, [docId]: id };
-    });
-  }, [loadDocs, loadMeta]);
+  const keyConnected = Boolean(apiKey || config?.gemini_configured);
+  const corpus = config?.reference_library;
+  const activeStage = tender ? 3 : ready ? 2 : 1;
+  const steps = useMemo(() => [
+    { number: 1, label: 'Brief' },
+    { number: 2, label: 'Draft' },
+    { number: 3, label: 'Review' },
+  ], []);
 
-  // ── Upload ──────────────────────────────────────────────────────────────────
-  const handleUpload = async (files) => {
-    if (!files?.length) return;
-    showToast(`Uploading ${files.length > 1 ? `${files.length} files` : files[0].name}…`, true);
-    for (const file of Array.from(files)) {
-      try {
-        const resp = await uploadFile(file);
-        if (resp.document_id) {
-          setProgress(p => ({ ...p, [resp.document_id]: { step: 'queued', pct: 0, detail: 'Starting…', status: 'processing' } }));
-          startProgressPolling(resp.document_id);
-        }
-        showToast(`Processing: ${file.name}`, true);
-      } catch (e) {
-        showToast(`Error: ${e.message}`);
-      }
-    }
-    setUploadOpen(false);
-    loadDocs(); startPolling();
+  const saveKey = value => {
+    setApiKey(value);
+    if (value) localStorage.setItem('tenderdesk_gemini_key', value);
+    else localStorage.removeItem('tenderdesk_gemini_key');
+    setKeyOpen(false);
+    setTimeout(() => inputRef.current?.focus(), 50);
   };
 
-  // ── Delete ──────────────────────────────────────────────────────────────────
-  const handleDelete = async (docId, e) => {
-    e.stopPropagation();
-    if (!confirm('Delete this document and clear its index?')) return;
-    showToast('Deleting…', true);
+  const submitMessage = async event => {
+    event?.preventDefault?.();
+    const message = input.trim();
+    if (!message || sending) return;
+    if (!keyConnected) { setKeyOpen(true); return; }
+    setInput('');
+    setMessages(current => [...current, { role: 'user', text: message, questions: [] }]);
+    setSending(true);
+    setNotice('');
     try {
-      await deleteDocument(docId);
-      showToast('Deleted.');
-      if (selected?.doc?.id === docId || selected?.hit?.document_id === docId) setSelected(null);
-      loadDocs(); loadMeta(); loadCounts();
-    } catch (err) { showToast(`Delete failed: ${err.message}`); }
+      const result = await analyseTenderIntake(message, details, apiKey);
+      setDetails(result.details);
+      setMissing(result.missing_fields);
+      setCompletion(result.completion_percent);
+      setReady(result.ready);
+      setTender(null);
+      setMessages(current => [...current, {
+        role: 'assistant',
+        text: result.assistant_message,
+        questions: result.questions,
+      }]);
+      if (result.warning) setNotice(result.warning);
+    } catch (error) {
+      setMessages(current => [...current, { role: 'assistant', text: `I could not process that answer: ${error.message}`, questions: [] }]);
+    } finally {
+      setSending(false);
+    }
   };
 
-  // ── Search ──────────────────────────────────────────────────────────────────
-  const handleSearch = async () => {
-    const q = searchInputRef.current?.value.trim();
-    if (!q) return;
-    setSearchQuery(q); setSearching(true); setView('search'); setSearchHits([]);
-    try { setSearchHits(await searchDocuments(q, 10)); }
-    catch (e) { showToast(`Search failed: ${e.message}`); }
-    finally { setSearching(false); }
+  const saveBrief = async updated => {
+    setReviewOpen(false);
+    setNotice('');
+    try {
+      const result = await validateTenderDetails(updated);
+      setDetails(result.details);
+      setMissing(result.missing_fields);
+      setCompletion(result.completion_percent);
+      setReady(result.ready);
+      setTender(null);
+      setMessages(current => [...current, {
+        role: 'assistant',
+        text: result.ready ? 'The edited brief is complete and ready for drafting.' : 'I saved those changes. These are the remaining required details.',
+        questions: result.questions,
+      }]);
+    } catch (error) { setNotice(error.message); }
   };
 
-  // ── View / filter helpers ───────────────────────────────────────────────────
-  const handleSetView = (v) => {
-    setView(v);
-    if (v === 'search') setTimeout(() => searchInputRef.current?.focus(), 80);
+  const prepareDraft = async () => {
+    if (!ready || generating) return;
+    setGenerating(true);
+    setNotice('');
+    try {
+      const result = await generateTender(details, apiKey);
+      setTender(result.tender);
+      setRetrieval(result.retrieval);
+      if (result.warning) setNotice(`Gemini was unavailable, so a safe template draft was created. ${result.warning}`);
+    } catch (error) { setNotice(error.message); }
+    finally { setGenerating(false); }
   };
 
-  const selectClassification = (cls) => {
-    setActiveClassification(cls);
-    setActiveTag(null);
-    setView('lib');
+  const downloadPdf = async () => {
+    if (!tender || downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await downloadTenderPdf(tender);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${(tender.document_title || 'tender-draft').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) { setNotice(error.message); }
+    finally { setDownloading(false); }
   };
 
-  const selectTag = (name) => {
-    setActiveTag(t => t === name ? null : name);
-    setActiveClassification(null);
-    setView('lib');
+  const reset = () => {
+    if (!window.confirm('Start a new tender? The current brief and draft will be cleared.')) return;
+    setDetails({}); setMessages([WELCOME_MESSAGE]); setMissing([]); setCompletion(0); setReady(false);
+    setTender(null); setRetrieval(null); setNotice(''); setInput('');
+    localStorage.removeItem('tenderdesk_brief');
   };
 
-  // ── Derived values ──────────────────────────────────────────────────────────
-  const completed = docs.filter(d => d.status === 'completed');
-
-  const topbarTitle = view === 'search'
-    ? <><em>Search</em></>
-    : view === 'tags'
-    ? <>Tag <em>directory</em></>
-    : <>Your <em>library</em></>;
-
-  const activeFilterPill = view === 'lib' && (activeClassification || activeTag)
-    ? (
-      <div className="active-filter-pill">
-        <i className={`ti ${activeClassification ? 'ti-atom' : 'ti-tag'}`} />
-        <span>{activeClassification ? activeClassification.value : `#${activeTag}`}</span>
-        <button onClick={() => { setActiveClassification(null); setActiveTag(null); }} title="Clear filter">
-          <i className="ti ti-x" />
-        </button>
-      </div>
-    ) : null;
-
-  const resultsLabel = view === 'search'
-    ? (searching ? 'Searching…' : `${searchHits.length} results`)
-    : `${completed.length} docs`;
-
-  // ── Render ──────────────────────────────────────────────────────────────────
   return (
-    <>
-      <div className="app-root">
-
-        {/* ── Rail ─────────────────────────────────────────────────────── */}
-        <div className="rail">
-          <div className="rail-logo" title="DocuSync"><i className="ti ti-files" /></div>
-
-          {/* Sidebar toggle */}
-          <div className={`rail-item${sidebarOpen ? ' active' : ''}`}
-            onClick={() => setSidebarOpen(o => !o)} title="Toggle Sidebar">
-            <i className="ti ti-layout-sidebar" /><span>Panel</span>
-          </div>
-
-          <div className="rail-divider" />
-
-          {[
-            { id:'lib',    icon:'ti-layout-list', label:'Library' },
-            { id:'search', icon:'ti-search',       label:'Search'  },
-            { id:'tags',   icon:'ti-tag',          label:'Tags'    },
-          ].map(r => (
-            <div key={r.id} className={`rail-item${view === r.id ? ' active' : ''}`}
-              onClick={() => handleSetView(r.id)} title={r.label}>
-              <i className={`ti ${r.icon}`} /><span>{r.label}</span>
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="brand-block">
+          <div className="brand-mark">TD</div>
+          <div><strong>TenderDesk</strong><span>Procurement drafting workspace</span></div>
+        </div>
+        <nav className="step-nav" aria-label="Tender progress">
+          {steps.map(step => (
+            <div className={`step ${activeStage === step.number ? 'active' : ''} ${activeStage > step.number ? 'complete' : ''}`} key={step.number}>
+              <span>{activeStage > step.number ? <Check size={13} /> : step.number}</span>{step.label}
             </div>
           ))}
-          <div className="rail-item" onClick={() => setUploadOpen(true)} title="Upload">
-            <i className="ti ti-upload" /><span>Upload</span>
+        </nav>
+        <div className="header-actions">
+          <div className={`corpus-status ${corpus?.ready ? 'ready' : ''}`}>
+            <BookOpen size={14} />
+            <span>{corpus?.ready ? `${corpus.documents} references ready` : 'Reference library unavailable'}</span>
           </div>
-          <div className="rail-bottom">
-            <div className={`rail-item${inspectorOpen ? ' active' : ''}`}
-              onClick={() => setInspectorOpen(o => !o)} title="Toggle Inspector">
-              <i className="ti ti-layout-sidebar-right" /><span>Info</span>
-            </div>
-          </div>
+          <button className="icon-button" onClick={() => setKeyOpen(true)} title="Connection settings"><Settings2 size={18} /></button>
         </div>
+      </header>
 
-        {/* ── Sidebar ──────────────────────────────────────────────────── */}
-        <aside className={`sidebar${sidebarOpen ? '' : ' collapsed'}`}>
-          <div className="sidebar-inner">
-            <div className="sb-logo">Docu<em>Sync</em></div>
+      {notice && <div className="notice-bar"><ShieldCheck size={15} /><span>{notice}</span><button onClick={() => setNotice('')}><X size={14} /></button></div>}
 
-            {/* All Documents */}
-            <div className="lib-type-nav">
-              <span className="lib-section-label">Library</span>
-              <div
-                className={`lib-type-item${!activeClassification && !activeTag && view === 'lib' ? ' active' : ''}`}
-                onClick={() => { setActiveClassification(null); setActiveTag(null); setView('lib'); }}>
-                <i className="ti ti-layers" /> All Documents
-                <span className="lib-type-badge">{counts.all}</span>
-              </div>
-            </div>
+      <main className="workspace-grid">
+        <BriefPanel details={details} config={config} missing={missing} completion={completion} onReview={() => setReviewOpen(true)} onReset={reset} />
+        <Conversation
+          messages={messages} input={input} setInput={setInput} sending={sending}
+          keyConnected={keyConnected} onSend={submitMessage} onExample={example => { setInput(example); inputRef.current?.focus(); }}
+          inputRef={inputRef} onConnect={() => setKeyOpen(true)} onReview={() => setReviewOpen(true)}
+          ready={ready} generating={generating} onGenerate={prepareDraft}
+        />
+        <DocumentPreview tender={tender} generating={generating} ready={ready} retrieval={retrieval} onGenerate={prepareDraft} onDownload={downloadPdf} downloading={downloading} />
+      </main>
 
-            {/* Perspective columns — each individually collapsible */}
-            {perspectives.map(p => (
-              <PerspectiveColumn
-                key={p.key}
-                perspective={p}
-                tagsConfig={tagsConfig}
-                activeClassification={activeClassification}
-                onSelect={selectClassification}
-              />
-            ))}
-            {perspectives.length === 0 && counts.all > 0 && (
-              <div style={{ padding:'10px 8px', color:'var(--ink4)', fontSize:11 }}>
-                Classifications loading…
-              </div>
-            )}
+      <footer className="app-footer">
+        <span><ShieldCheck size={13} /> Drafting aid — authorised review is required before publication</span>
+        <span>{config?.model || 'Gemini'} · local reference retrieval</span>
+      </footer>
 
-            {/* Recent documents — collapsible, max 20 */}
-            <div className="sb-section">
-              <button className="sb-section-hd" onClick={() => setFilesOpen(o => !o)}>
-                <span className="sb-section-lbl"><i className="ti ti-clock" /> Recent</span>
-                <i className={`ti ti-chevron-right sb-chevron${filesOpen ? ' open' : ''}`} />
-              </button>
-              {filesOpen && (
-                <div className="sb-section-body">
-                  <div className="file-list">
-                    {docs.length === 0
-                      ? <p className="empty-state">No documents yet.</p>
-                      : docs.map(doc => (
-                          <FileItem key={doc.id} doc={doc} progress={progress[doc.id]}
-                            onDelete={handleDelete}
-                            onView={(id, fname) => setModalDoc({ id, filename: fname })} />
-                        ))
-                    }
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Stats */}
-            <div className="sb-stats">
-              <div className="stat-pill stat-pill-indexed">
-                <span className="stat-n">{counts.all}</span>
-                <span className="stat-l">Indexed</span>
-              </div>
-              <div className="stat-pill stat-pill-queued">
-                <span className="stat-n">{counts.processing}</span>
-                <span className="stat-l">Queued</span>
-              </div>
-              <div className="stat-pill stat-pill-failed">
-                <span className="stat-n">{counts.failed}</span>
-                <span className="stat-l">Failed</span>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        {/* ── Main Workspace ────────────────────────────────────────────── */}
-        <main className="main-workspace">
-          <header className="topbar">
-            <div className="topbar-left">
-              <h1 className="topbar-title">{topbarTitle}</h1>
-              {activeFilterPill}
-            </div>
-            <div className="topbar-right">
-              <div className="search-wrap">
-                <i className="ti ti-search search-icon-inner" />
-                <input ref={searchInputRef} type="text"
-                  placeholder="Search by meaning, keyword, or tag…"
-                  autoComplete="off"
-                  onKeyDown={e => e.key === 'Enter' && handleSearch()} />
-                <button className="search-btn" onClick={handleSearch}>Search</button>
-              </div>
-              <button className="upload-pill" onClick={() => setUploadOpen(true)}>
-                <i className="ti ti-upload" /> Upload
-              </button>
-            </div>
-          </header>
-
-          <div className="workspace-split">
-            {/* Results column */}
-            <section className="col-results">
-              <div className="col-header">
-                <span className="col-title"><i className="ti ti-list-search" /> Results</span>
-                <span className="col-badge">{resultsLabel}</span>
-              </div>
-              <div className="results-list">
-
-                {view === 'tags' ? (
-                  /* ── Tag directory — hierarchy view ── */
-                  tagsHierarchy.length ? (
-                    <TagHierarchyView
-                      tagsHierarchy={tagsHierarchy}
-                      tagsConfig={tagsConfig}
-                      activeTag={activeTag}
-                      selectTag={selectTag}
-                    />
-                  ) : (
-                    <div className="empty-card">
-                      <i className="ti ti-tags empty-icon" />
-                      <p className="empty-title">No tags yet</p>
-                      <p className="empty-sub">Upload documents to generate keyword tags automatically.</p>
-                    </div>
-                  )
-
-                ) : view === 'search' ? (
-                  /* ── Search results ── */
-                  searching ? (
-                    <div className="empty-card">
-                      <i className="ti ti-loader empty-icon" style={{ animation:'spin .7s linear infinite' }} />
-                      <p className="empty-title">Searching vector store…</p>
-                    </div>
-                  ) : searchHits.length === 0 ? (
-                    <div className="empty-card">
-                      <i className="ti ti-search empty-icon" />
-                      <p className="empty-title">Search your documents</p>
-                      <p className="empty-sub">Use the bar above to search by meaning, keyword, or paste a question.</p>
-                    </div>
-                  ) : (
-                    searchHits.map((hit, idx) => {
-                      const relevancy = Math.round((hit.similarity || 0) * 100);
-                      const tagsHtml  = (hit.tags || []).slice(0, 3).map(t => `<span class="result-tag-badge">#${t}</span>`).join(' ');
-                      return (
-                        <div key={idx} className={`result-card${selected?.hit === hit ? ' active' : ''}`}
-                          style={{ '--card-index': idx }}
-                          onClick={() => { setSelected({ hit }); setInspectorOpen(true); }}>
-                          <div className="result-header">
-                            <div className="result-doc-name">
-                              <i className={`ti ${fileIcon(hit.filename)}`} />
-                              <span>{hit.filename}</span>
-                            </div>
-                            <div className="result-meta">
-                              <span className="result-score">{relevancy}% Match</span>
-                              <span className="result-page">Page {hit.page}</span>
-                            </div>
-                          </div>
-                          <div className="result-snippet"
-                            dangerouslySetInnerHTML={{ __html: `"…${highlightText(hit.text || '', searchQuery)}…"` }} />
-                          <div className="result-tags" dangerouslySetInnerHTML={{ __html: tagsHtml }} />
-                        </div>
-                      );
-                    })
-                  )
-
-                ) : (
-                  /* ── Library view ── */
-                  completed.length === 0 ? (
-                    <div className="empty-card">
-                      <i className="ti ti-inbox empty-icon" />
-                      <p className="empty-title">No documents</p>
-                      <p className="empty-sub">Upload a PDF, DOCX or TXT to get started — AI tagging runs automatically.</p>
-                    </div>
-                  ) : (
-                    completed.map((doc, idx) => {
-                      const cls        = doc.classifications || {};
-                      const subjects   = cls.subject      || [];
-                      const methodology= cls.methodology  || [];
-                      const docType    = (cls.doc_type    || [])[0] || '';
-                      const tags       = doc.tags         || [];
-
-                      // Pills: subjects (blue) + methodology (orange)
-                      const subjHtml = subjects.slice(0, 2).map(s =>
-                        `<span class="result-cls-badge">${escapeHtml(s)}</span>`).join('');
-                      const methHtml = methodology.slice(0, 1).map(m =>
-                        `<span class="result-cls-badge result-cls-meth">${escapeHtml(m)}</span>`).join('');
-                      const pillsHtml = subjHtml + methHtml ||
-                        tags.slice(0, 2).map(t => `<span class="result-tag-badge">#${escapeHtml(t)}</span>`).join('');
-
-                      const dtHtml   = docType ? `<span class="result-doctype-badge">${escapeHtml(docType)}</span>` : '';
-                      const tagsHtml = tags.slice(0, 3).map(t => `<span class="result-tag-badge">#${escapeHtml(t)}</span>`).join(' ');
-                      const rawSum   = (doc.summary || '').replace(/\s+/g, ' ').trim();
-                      const summary  = rawSum.toLowerCase().includes('scifact') ? '' : rawSum;
-                      const sizeKb   = doc.file_size_bytes ? (doc.file_size_bytes / 1024).toFixed(1) + ' KB' : '';
-                      const pages    = doc.page_count ? `${doc.page_count} pg${doc.page_count !== 1 ? 's' : ''}` : '';
-                      const meta     = [pages, sizeKb].filter(Boolean).join(' · ');
-
-                      return (
-                        <div key={doc.id} className={`result-card${selected?.doc?.id === doc.id ? ' active' : ''}`}
-                          style={{ '--card-index': idx }}
-                          onClick={() => { setSelected({ doc }); setInspectorOpen(true); }}>
-                          <div className="result-header">
-                            <div className="result-doc-name">
-                              <i className={`ti ${fileIcon(doc.filename)}`} />
-                              <span>{doc.filename}</span>
-                            </div>
-                            <div className="result-meta">
-                              {dtHtml && <span dangerouslySetInnerHTML={{ __html: dtHtml }} />}
-                              {meta && <span className="result-page">{meta}</span>}
-                            </div>
-                          </div>
-                          {pillsHtml && <div className="result-cls-row" dangerouslySetInnerHTML={{ __html: pillsHtml }} />}
-                          {summary && <div className="result-snippet">{summary}</div>}
-                          {tagsHtml && <div className="result-tags" dangerouslySetInnerHTML={{ __html: tagsHtml }} />}
-                        </div>
-                      );
-                    })
-                  )
-                )}
-
-              </div>
-            </section>
-
-            {/* Inspector column */}
-            <section className={`col-inspector${inspectorOpen ? '' : ' collapsed'}`}>
-              <button className="insp-collapse-btn" onClick={() => setInspectorOpen(false)}
-                title="Collapse panel" aria-label="Collapse inspector">
-                <i className="ti ti-layout-sidebar-right-collapse" />
-              </button>
-              <Inspector selected={selected} searchQuery={searchQuery} onViewDoc={setModalDoc} />
-            </section>
-          </div>
-        </main>
-      </div>
-
-      {/* ── Overlays ── */}
-      <UploadSheet open={uploadOpen} onClose={() => setUploadOpen(false)} onFilesSelected={handleUpload} />
-      <Toast msg={toast.msg} spinner={toast.spinner} />
-      <DocModal doc={modalDoc} onClose={() => setModalDoc(null)} searchQuery={searchQuery} />
-    </>
+      <ReviewSheet open={reviewOpen} config={config} details={details} onClose={() => setReviewOpen(false)} onSave={saveBrief} />
+      <KeyDialog open={keyOpen} currentKey={apiKey} serverConfigured={config?.gemini_configured} onClose={() => setKeyOpen(false)} onSave={saveKey} />
+    </div>
   );
 }

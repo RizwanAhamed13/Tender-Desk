@@ -83,3 +83,60 @@ export async function fetchDocumentInsights(id) {
 export function downloadUrl(id) {
   return `${BASE}/documents/${id}/download`;
 }
+
+async function tenderRequest(path, { method = 'GET', body, apiKey } = {}) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (apiKey) headers['X-Gemini-API-Key'] = apiKey;
+  const response = await fetch(`${BASE}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({ detail: `Request failed (${response.status})` }));
+    const detail = typeof error.detail === 'string' ? error.detail : error.detail?.message;
+    throw new Error(detail || `Request failed (${response.status})`);
+  }
+  return response.json();
+}
+
+export function fetchTenderConfig() {
+  return tenderRequest('/tender/config');
+}
+
+export function analyseTenderIntake(message, details, apiKey) {
+  return tenderRequest('/tender/intake', {
+    method: 'POST',
+    body: { message, details },
+    apiKey,
+  });
+}
+
+export function validateTenderDetails(details) {
+  return tenderRequest('/tender/validate', {
+    method: 'POST',
+    body: { details },
+  });
+}
+
+export function generateTender(details, apiKey) {
+  return tenderRequest('/tender/generate', {
+    method: 'POST',
+    body: { details },
+    apiKey,
+  });
+}
+
+export async function downloadTenderPdf(tender) {
+  const response = await fetch(`${BASE}/tender/export/pdf`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tender }),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.detail || 'Could not create PDF');
+  }
+  return response.blob();
+}
