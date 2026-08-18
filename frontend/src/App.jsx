@@ -254,6 +254,40 @@ function Conversation({ messages, input, setInput, sending, uploading, source, k
   );
 }
 
+function BidderResponseSchedules({ schedules }) {
+  if (!schedules?.length) return null;
+  return (
+    <section className="annexure-shell">
+      <div className="annexure-title">Bidder Response Schedules</div>
+      <p>Complete all mandatory fields marked with an asterisk (*) and submit these schedules with the tender response.</p>
+      {schedules.map(schedule => (
+        <section className="annexure-section" key={schedule.title}>
+          <h4>{schedule.title}</h4>
+          {schedule.note && <p>{schedule.note}</p>}
+          <div className="annexure-table-wrap">
+            <table>
+              <thead><tr>{schedule.columns.map(column => <th key={column}>{column}</th>)}</tr></thead>
+              <tbody>
+                {schedule.rows.map((row, rowIndex) => (
+                  <tr key={`${schedule.title}-${rowIndex}`}>
+                    {row.map((value, columnIndex) => <td key={columnIndex}>{value || '\u00a0'}</td>)}
+                  </tr>
+                ))}
+                {(schedule.summary_rows || []).map(label => (
+                  <tr className="annexure-summary" key={label}>
+                    <td colSpan={schedule.columns.length - 1}>{label}</td><td>&nbsp;</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {schedule.official_use && <p className="official-use"><strong>For Official Use Only:</strong><br />{schedule.official_use}</p>}
+        </section>
+      ))}
+    </section>
+  );
+}
+
 function DocumentPreview({ tender, generating, ready, retrieval, onGenerate, onDownload, downloading }) {
   return (
     <aside className="preview-panel">
@@ -303,6 +337,7 @@ function DocumentPreview({ tender, generating, ready, retrieval, onGenerate, onD
                 )}
               </section>
             ))}
+            <BidderResponseSchedules schedules={tender.bidder_response_schedules} />
           </div>
           <div className="retrieval-note">
             <BookOpen size={15} />

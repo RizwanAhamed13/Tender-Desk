@@ -10,6 +10,7 @@ from pypdf import PdfReader
 from reportlab.pdfgen import canvas
 
 from routes.tenders import extract_pdf_text
+from services.bidder_schedules import bidder_response_schedules
 from services.tender_generator import (
     _guard_unconfirmed_process_clauses,
     _schema_for_intake,
@@ -54,6 +55,15 @@ def make_text_pdf(text: str) -> bytes:
 
 
 class TenderWorkflowTests(unittest.TestCase):
+    def test_bidder_response_tables_match_source_schedule(self) -> None:
+        schedules = bidder_response_schedules()
+        self.assertEqual(len(schedules), 6)
+        self.assertEqual(schedules[0]["rows"][0], ["Company Name*", "[Enter your company name]"])
+        self.assertEqual(schedules[2]["rows"][3], ["IFSC/Swift Code*", "[Enter IFSC or Swift code]"])
+        self.assertEqual(len(schedules[3]["columns"]), 7)
+        self.assertEqual(schedules[3]["summary_rows"][-1], "GRAND TOTAL (INR)*")
+        self.assertEqual(schedules[-1]["rows"][-1], ["Company Seal/Stamp", "[Affix company seal]"])
+
     def test_pdf_text_extraction_is_memory_only_and_searchable(self) -> None:
         pdf = make_text_pdf(
             "Government Engineering College\n"
@@ -220,6 +230,7 @@ class TenderWorkflowTests(unittest.TestCase):
         self.assertIsNone(warning)
         self.assertGreater(len(references), 0)
         self.assertIn("HUMAN REVIEW REQUIRED", tender["status_label"])
+        self.assertEqual(len(tender["bidder_response_schedules"]), 6)
         pdf = render_tender_pdf(tender)
         self.assertTrue(pdf.startswith(b"%PDF"))
         reader = PdfReader(__import__("io").BytesIO(pdf))
@@ -227,6 +238,11 @@ class TenderWorkflowTests(unittest.TestCase):
         text = "\n".join(page.extract_text() or "" for page in reader.pages)
         self.assertIn("Supply and Installation of Desktop Computers", text)
         self.assertIn("Authorised Review Checklist", text)
+        self.assertIn("Bidder Response Schedules", text)
+        self.assertIn("SECTION 1: BIDDER INFORMATION", text)
+        self.assertIn("SECTION 4: PRICING DETAILS", text)
+        self.assertIn("GRAND TOTAL (INR)*", text)
+        self.assertIn("SECTION 7: AUTHORIZED SIGNATURE", text)
 
 
 if __name__ == "__main__":

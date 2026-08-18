@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape
 
+from services.bidder_schedules import bidder_response_schedules
 from services.tender_rag import format_reference_context, retrieve_references
 
 
@@ -328,6 +329,7 @@ def _local_tender(details: dict[str, str], references: list[Any]) -> dict[str, A
             {"category": item.category, "section": item.section}
             for item in references[:5]
         ],
+        "bidder_response_schedules": bidder_response_schedules(),
     }
 
 
@@ -449,6 +451,7 @@ RULES
             review_notes.insert(0, assignment_note)
         tender["review_notes"] = review_notes
         tender = _guard_unconfirmed_process_clauses(tender, cleaned)
+        tender["bidder_response_schedules"] = bidder_response_schedules()
         return tender, "gemini+rag", references, None
     except Exception as exc:
         return _local_tender(cleaned, references), "template", references, str(exc)
@@ -462,7 +465,7 @@ def render_tender_pdf(tender: dict[str, Any]) -> bytes:
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
     from reportlab.platypus import (
-        BaseDocTemplate, Frame, KeepTogether, PageTemplate, Paragraph, Spacer, Table, TableStyle,
+        BaseDocTemplate, Frame, KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
     )
 
     buffer = io.BytesIO()
@@ -588,5 +591,79 @@ def render_tender_pdf(tender: dict[str, Any]) -> bytes:
         Paragraph("Approval", heading_style),
         approval_table,
     ]))
+
+    schedules = tender.get("bidder_response_schedules") or bidder_response_schedules()
+    story.extend([
+        PageBreak(),
+        Paragraph("Bidder Response Schedules", title_style),
+        Paragraph(
+            "Complete all mandatory fields marked with an asterisk (*) and submit these schedules with the tender response.",
+            body_style,
+        ),
+        Spacer(1, 3 * mm),
+    ])
+    annexure_cell = ParagraphStyle(
+        "AnnexureCell", parent=small_style, fontSize=7.2, leading=9.2, textColor=navy, spaceAfter=0,
+    )
+    annexure_head = ParagraphStyle(
+        "AnnexureHead", parent=annexure_cell, fontName="Helvetica-Bold", textColor=colors.white,
+    )
+    pricing_cell = ParagraphStyle(
+        "PricingCell", parent=annexure_cell, fontSize=6.2, leading=7.5,
+    )
+    pricing_head = ParagraphStyle(
+        "PricingHead", parent=pricing_cell, fontName="Helvetica-Bold", textColor=colors.white,
+    )
+
+    for schedule in schedules:
+        columns = schedule.get("columns") or []
+        rows = schedule.get("rows") or []
+        is_pricing = len(columns) == 7
+        cell_style = pricing_cell if is_pricing else annexure_cell
+        head_style = pricing_head if is_pricing else annexure_head
+        story.append(Paragraph(escape(str(schedule.get("title", "Schedule"))), heading_style))
+        if schedule.get("note"):
+            story.append(Paragraph(escape(str(schedule["note"])), small_style))
+        table_data = [[Paragraph(escape(str(value)), head_style) for value in columns]]
+        table_data.extend([
+            [Paragraph(escape(str(value)), cell_style) for value in row]
+            for row in rows
+        ])
+        summary_start = len(table_data)
+        for label in schedule.get("summary_rows") or []:
+            table_data.append([Paragraph(escape(str(label)), cell_style)] + [""] * (len(columns) - 1))
+
+        col_widths = (
+            [38 * mm, 16 * mm, 18 * mm, 22 * mm, 22 * mm, 17 * mm, 31 * mm]
+            if is_pricing else [55 * mm, 109 * mm]
+        )
+        schedule_table = Table(table_data, colWidths=col_widths, repeatRows=1, hAlign="LEFT")
+        commands: list[tuple[Any, ...]] = [
+            ("BACKGROUND", (0, 0), (-1, 0), navy),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("BOX", (0, 0), (-1, -1), 0.6, line),
+            ("INNERGRID", (0, 0), (-1, -1), 0.35, line),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 5 if not is_pricing else 3),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 5 if not is_pricing else 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ]
+        for row_index in range(2, summary_start, 2):
+            commands.append(("BACKGROUND", (0, row_index), (-1, row_index), colors.HexColor("#F6F7F6")))
+        for row_index in range(summary_start, len(table_data)):
+            commands.extend([
+                ("SPAN", (0, row_index), (-2, row_index)),
+                ("ALIGN", (0, row_index), (-2, row_index), "RIGHT"),
+                ("FONTNAME", (0, row_index), (-1, row_index), "Helvetica-Bold"),
+                ("BACKGROUND", (0, row_index), (-1, row_index), pale),
+            ])
+        schedule_table.setStyle(TableStyle(commands))
+        story.extend([schedule_table, Spacer(1, 4 * mm)])
+        if schedule.get("official_use"):
+            story.extend([
+                Paragraph("For Official Use Only:", small_style),
+                Paragraph(escape(str(schedule["official_use"])), small_style),
+            ])
     doc.build(story)
     return buffer.getvalue()
